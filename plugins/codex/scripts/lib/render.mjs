@@ -363,7 +363,14 @@ export function renderStatusReport(report) {
     }
     lines.push("");
   } else if (report.running.length === 0 && !report.latestFinished) {
-    lines.push("No jobs recorded yet.", "");
+    lines.push("No jobs recorded yet for this session.", "");
+  }
+
+  if (report.hiddenJobCount > 0) {
+    lines.push(
+      `${report.hiddenJobCount} job(s) from other sessions are hidden. Run /codex:status --all to include them.`,
+      ""
+    );
   }
 
   if (report.needsReview) {

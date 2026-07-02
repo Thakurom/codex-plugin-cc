@@ -553,8 +553,11 @@ function applyTurnNotification(state, message) {
 async function captureTurn(client, threadId, startRequest, options = {}) {
   const state = createTurnCaptureState(threadId, options);
   const previousHandler = client.notificationHandler;
+  let lastActivityAt = Date.now();
+  let inactivityTimer = null;
 
   client.setNotificationHandler((message) => {
+    lastActivityAt = Date.now();
     if (!state.turnId) {
       state.bufferedNotifications.push(message);
       return;
@@ -597,8 +600,39 @@ async function captureTurn(client, threadId, startRequest, options = {}) {
       completeTurn(state, response.turn);
     }
 
-    return await state.completion;
+    const rawTimeout = Number(process.env.CODEX_COMPANION_TURN_INACTIVITY_TIMEOUT_MS);
+    const inactivityMs = Number.isFinite(rawTimeout) && rawTimeout >= 0 ? rawTimeout : 15 * 60 * 1000;
+    if (inactivityMs === 0) {
+      return await state.completion;
+    }
+
+    // Watchdog: a healthy turn emits notifications continuously; total silence
+    // for the whole window means the server or connection is gone. Fail loudly
+    // instead of blocking this task forever.
+    const watchdog = new Promise((_, reject) => {
+      const tick = () => {
+        const idleMs = Date.now() - lastActivityAt;
+        if (idleMs >= inactivityMs) {
+          reject(
+            new Error(
+              `codex app-server produced no activity for ${Math.round(idleMs / 60000)} minute(s); treating the turn as hung. ` +
+                "Set CODEX_COMPANION_TURN_INACTIVITY_TIMEOUT_MS to adjust the window (0 disables)."
+            )
+          );
+          return;
+        }
+        inactivityTimer = setTimeout(tick, Math.min(inactivityMs - idleMs + 100, 30000));
+        inactivityTimer.unref?.();
+      };
+      inactivityTimer = setTimeout(tick, Math.min(inactivityMs, 30000));
+      inactivityTimer.unref?.();
+    });
+
+    return await Promise.race([state.completion, watchdog]);
   } finally {
+    if (inactivityTimer) {
+      clearTimeout(inactivityTimer);
+    }
     clearCompletionTimer(state);
     client.setNotificationHandler(previousHandler ?? null);
   }

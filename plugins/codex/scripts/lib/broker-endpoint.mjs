@@ -13,7 +13,8 @@ export function createBrokerEndpoint(sessionDir, platform = process.platform) {
     return `pipe:\\\\.\\pipe\\${pipeName}`;
   }
 
-  return `unix:${path.join(sessionDir, "broker.sock")}`;
+  // Unix socket paths are POSIX regardless of the host platform building them.
+  return `unix:${path.posix.join(String(sessionDir).replace(/\\/g, "/"), "broker.sock")}`;
 }
 
 export function parseBrokerEndpoint(endpoint) {

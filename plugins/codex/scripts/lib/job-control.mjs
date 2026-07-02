@@ -1,9 +1,49 @@
 import fs from "node:fs";
 
 import { getSessionRuntimeStatus } from "./codex.mjs";
-import { getConfig, listJobs, readJobFile, resolveJobFile } from "./state.mjs";
+import { isProcessAlive } from "./process.mjs";
+import { getConfig, listJobs, readJobFile, resolveJobFile, upsertJob, writeJobFile } from "./state.mjs";
 import { SESSION_ID_ENV } from "./tracked-jobs.mjs";
 import { resolveWorkspaceRoot } from "./workspace.mjs";
+
+const STALE_WORKER_MESSAGE = "Worker process is no longer running; marked failed by status reconciliation.";
+const LIVENESS_GRACE_MS = 15000;
+
+function markJobFailedAsStale(workspaceRoot, job) {
+  const completedAt = new Date().toISOString();
+  const patch = {
+    id: job.id,
+    status: "failed",
+    phase: "failed",
+    pid: null,
+    errorMessage: STALE_WORKER_MESSAGE,
+    completedAt
+  };
+  upsertJob(workspaceRoot, patch);
+  const jobFile = resolveJobFile(workspaceRoot, job.id);
+  if (fs.existsSync(jobFile)) {
+    writeJobFile(workspaceRoot, job.id, { ...readJobFile(jobFile), ...patch });
+  }
+  return { ...job, ...patch };
+}
+
+export function reconcileStaleJobs(workspaceRoot, jobs, options = {}) {
+  const isAlive = options.isProcessAliveImpl ?? isProcessAlive;
+  const now = options.now ?? Date.now();
+  return jobs.map((job) => {
+    if (job.status !== "queued" && job.status !== "running") {
+      return job;
+    }
+    const updatedAt = Date.parse(job.updatedAt ?? job.createdAt ?? "");
+    if (Number.isFinite(updatedAt) && now - updatedAt < LIVENESS_GRACE_MS) {
+      return job;
+    }
+    if (Number.isFinite(job.pid) && isAlive(job.pid)) {
+      return job;
+    }
+    return markJobFailedAsStale(workspaceRoot, job);
+  });
+}
 
 export const DEFAULT_MAX_STATUS_JOBS = 8;
 export const DEFAULT_MAX_PROGRESS_LINES = 4;
@@ -213,7 +253,9 @@ function matchJobReference(jobs, reference, predicate = () => true) {
 export function buildStatusSnapshot(cwd, options = {}) {
   const workspaceRoot = resolveWorkspaceRoot(cwd);
   const config = getConfig(workspaceRoot);
-  const jobs = sortJobsNewestFirst(filterJobsForCurrentSession(listJobs(workspaceRoot), options));
+  const allJobs = sortJobsNewestFirst(reconcileStaleJobs(workspaceRoot, listJobs(workspaceRoot), options));
+  const jobs = options.all ? allJobs : filterJobsForCurrentSession(allJobs, options);
+  const hiddenJobCount = allJobs.length - jobs.length;
   const maxJobs = options.maxJobs ?? DEFAULT_MAX_STATUS_JOBS;
   const maxProgressLines = options.maxProgressLines ?? DEFAULT_MAX_PROGRESS_LINES;
 
@@ -235,13 +277,14 @@ export function buildStatusSnapshot(cwd, options = {}) {
     running,
     latestFinished,
     recent,
+    hiddenJobCount,
     needsReview: Boolean(config.stopReviewGate)
   };
 }
 
 export function buildSingleJobSnapshot(cwd, reference, options = {}) {
   const workspaceRoot = resolveWorkspaceRoot(cwd);
-  const jobs = sortJobsNewestFirst(listJobs(workspaceRoot));
+  const jobs = sortJobsNewestFirst(reconcileStaleJobs(workspaceRoot, listJobs(workspaceRoot), options));
   const selected = matchJobReference(jobs, reference);
   if (!selected) {
     throw new Error(`No job found for "${reference}". Run /codex:status to inspect known jobs.`);

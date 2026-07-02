@@ -551,7 +551,13 @@ function buildTaskRunMetadata({ prompt, resumeLast = false }) {
 }
 
 function renderQueuedTaskLaunch(payload) {
-  return `${payload.title} started in the background as ${payload.jobId}. Check /codex:status ${payload.jobId} for progress.\n`;
+  return [
+    `${payload.title} started in the background as ${payload.jobId}.`,
+    `  Progress log: ${payload.logFile}`,
+    `  Follow: /codex:status ${payload.jobId} --wait`,
+    `  Cancel: /codex:cancel ${payload.jobId}`,
+    ""
+  ].join("\n");
 }
 
 function getJobKindLabel(kind, jobClass) {
@@ -755,8 +761,17 @@ async function handleTask(argv) {
     resumeLast
   });
 
+  // Fail fast on a verified logged-out state instead of launching a worker
+  // that will only discover the 401 after it has already reported "started".
+  ensureCodexAvailable(cwd);
+  const auth = await getCodexAuthStatus(cwd);
+  if (auth.source === "app-server" && !auth.loggedIn) {
+    throw new Error(
+      `Codex CLI is not logged in (${auth.detail}). Run \`codex login\` or set OPENAI_API_KEY, then retry. /codex:setup shows the full status.`
+    );
+  }
+
   if (options.background) {
-    ensureCodexAvailable(cwd);
     requireTaskRequest(prompt, resumeLast);
 
     const job = buildTaskJob(workspaceRoot, taskMetadata, write);

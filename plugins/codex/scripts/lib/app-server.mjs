@@ -16,6 +16,38 @@ import { parseBrokerEndpoint } from "./broker-endpoint.mjs";
 import { ensureBrokerSession, loadBrokerSession } from "./broker-lifecycle.mjs";
 import { terminateProcessTree } from "./process.mjs";
 
+const DEFAULT_INIT_TIMEOUT_MS = 60000;
+
+function resolveInitTimeoutMs(env = process.env) {
+  const raw = Number(env.CODEX_COMPANION_INIT_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw >= 0) {
+    return raw;
+  }
+  return DEFAULT_INIT_TIMEOUT_MS;
+}
+
+function withInitTimeout(promise, env) {
+  const timeoutMs = resolveInitTimeoutMs(env);
+  if (timeoutMs === 0) {
+    return promise;
+  }
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new Error(
+          `codex app-server did not answer initialize within ${Math.round(timeoutMs / 1000)}s. ` +
+            "The server may be stuck on a login prompt or a first-run download. " +
+            "Run `codex login status` and `codex app-server` manually to diagnose, " +
+            "or set CODEX_COMPANION_INIT_TIMEOUT_MS to adjust (0 disables)."
+        )
+      );
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 const PLUGIN_MANIFEST_URL = new URL("../../.claude-plugin/plugin.json", import.meta.url);
 const PLUGIN_MANIFEST = JSON.parse(fs.readFileSync(PLUGIN_MANIFEST_URL, "utf8"));
 
@@ -218,10 +250,13 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
       this.handleLine(line);
     });
 
-    await this.request("initialize", {
-      clientInfo: this.options.clientInfo ?? DEFAULT_CLIENT_INFO,
-      capabilities: this.options.capabilities ?? DEFAULT_CAPABILITIES
-    });
+    await withInitTimeout(
+      this.request("initialize", {
+        clientInfo: this.options.clientInfo ?? DEFAULT_CLIENT_INFO,
+        capabilities: this.options.capabilities ?? DEFAULT_CAPABILITIES
+      }),
+      this.options.env ?? process.env
+    );
     this.notify("initialized", {});
   }
 
@@ -298,10 +333,13 @@ class BrokerCodexAppServerClient extends AppServerClientBase {
       });
     });
 
-    await this.request("initialize", {
-      clientInfo: this.options.clientInfo ?? DEFAULT_CLIENT_INFO,
-      capabilities: this.options.capabilities ?? DEFAULT_CAPABILITIES
-    });
+    await withInitTimeout(
+      this.request("initialize", {
+        clientInfo: this.options.clientInfo ?? DEFAULT_CLIENT_INFO,
+        capabilities: this.options.capabilities ?? DEFAULT_CAPABILITIES
+      }),
+      this.options.env ?? process.env
+    );
     this.notify("initialized", {});
   }
 
