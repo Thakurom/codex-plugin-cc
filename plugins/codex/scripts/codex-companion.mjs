@@ -493,6 +493,7 @@ async function executeTaskRun(request) {
 
   const rawOutput = typeof result.finalMessage === "string" ? result.finalMessage : "";
   const failureMessage = result.error?.message ?? result.stderr ?? "";
+  const fileFacts = buildTouchedFileFacts(workspaceRoot, result.touchedFiles);
   const rendered = renderTaskResult(
     {
       rawOutput,
@@ -502,7 +503,8 @@ async function executeTaskRun(request) {
     {
       title: taskMetadata.title,
       jobId: request.jobId ?? null,
-      write: Boolean(request.write)
+      write: Boolean(request.write),
+      fileFacts
     }
   );
   const payload = {
@@ -510,6 +512,7 @@ async function executeTaskRun(request) {
     threadId: result.threadId,
     rawOutput,
     touchedFiles: result.touchedFiles,
+    fileFacts,
     reasoningSummary: result.reasoningSummary
   };
 
@@ -602,6 +605,28 @@ function buildTaskJob(workspaceRoot, taskMetadata, write) {
     summary: taskMetadata.summary,
     write
   });
+}
+
+// Ground truth for the caller: models routinely over-report what they changed,
+// so measure the touched files on disk instead of trusting the final message.
+function buildTouchedFileFacts(workspaceRoot, touchedFiles, limit = 25) {
+  if (!Array.isArray(touchedFiles) || touchedFiles.length === 0) {
+    return [];
+  }
+  const facts = touchedFiles.slice(0, limit).map((file) => {
+    const absolute = path.isAbsolute(file) ? file : path.join(workspaceRoot, file);
+    try {
+      const text = fs.readFileSync(absolute, "utf8");
+      const lineCount = text.length === 0 ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+      return `${file} (${lineCount} lines on disk)`;
+    } catch {
+      return `${file} (deleted or unreadable)`;
+    }
+  });
+  if (touchedFiles.length > limit) {
+    facts.push(`... and ${touchedFiles.length - limit} more`);
+  }
+  return facts;
 }
 
 function buildTaskRequest({ cwd, model, effort, prompt, write, resumeLast, jobId }) {

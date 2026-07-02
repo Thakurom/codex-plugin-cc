@@ -312,14 +312,27 @@ export function renderNativeReviewResult(result, meta) {
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
+function renderFileFacts(fileFacts) {
+  if (!Array.isArray(fileFacts) || fileFacts.length === 0) {
+    return "";
+  }
+  const lines = ["", "Files changed (verified on disk by the harness, not self-reported):"];
+  for (const fact of fileFacts) {
+    lines.push(`  - ${fact}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 export function renderTaskResult(parsedResult, meta) {
   const rawOutput = typeof parsedResult?.rawOutput === "string" ? parsedResult.rawOutput : "";
+  const factsBlock = renderFileFacts(meta?.fileFacts);
   if (rawOutput) {
-    return rawOutput.endsWith("\n") ? rawOutput : `${rawOutput}\n`;
+    const base = rawOutput.endsWith("\n") ? rawOutput : `${rawOutput}\n`;
+    return `${base}${factsBlock}`;
   }
 
   const message = String(parsedResult?.failureMessage ?? "").trim() || "Codex did not return a final message.";
-  return `${message}\n`;
+  return `${message}\n${factsBlock}`;
 }
 
 export function renderStatusReport(report) {
